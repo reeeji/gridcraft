@@ -549,7 +549,19 @@ pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
     let fmt = |v: f64| {
         let code = d.wb.styles.get(sh.style_id(d.selection.active)).num_fmt.as_str().to_string();
         let code = if code == "General" { "#,##0.##########".to_string() } else { code };
-        gridcraft_engine::display::format(&gridcraft_engine::core::Value::Number(v), &code, &d.wb).text.trim_end_matches('.').to_string()
+        let region = d.wb.region;
+        let format = gridcraft_engine::display::number_format(&code);
+        let value = gridcraft_engine::core::Value::Number(v);
+        let text = gridcraft_engine::numfmt::format_value_with_region(&value, &format, d.wb.date_system, region).text;
+        if text.ends_with(region.decimal) {
+            let mut probe_region = *region;
+            probe_region.decimal = '\u{e000}';
+            let probe = gridcraft_engine::numfmt::format_value_with_region(&value, &format, d.wb.date_system, &probe_region).text;
+            if probe.ends_with(probe_region.decimal) {
+                return text.trim_end_matches(region.decimal).to_string();
+            }
+        }
+        text
     };
     // The label the right-click menu shows, then the value: clicking a statistic copies the part
     // after `": "`.
@@ -643,6 +655,22 @@ mod tests {
         let italian: Vec<String> = parts.iter().map(|(label, value)| format!("{}: {value}", Language::It.tr(label))).collect();
         assert_eq!(super::selection_statistics(&app), italian, "each label as the right-click menu shows it");
         assert!(italian.iter().zip(&english).all(|(it, en)| it != en), "the Italian catalog translates every label: {italian:?}");
+    }
+
+    #[test]
+    fn status_bar_keeps_a_literal_suffix_that_matches_the_decimal_separator() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        for (cell, input) in [("A1", "1"), ("A2", "2")] {
+            app.run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        let doc = app.session.active_mut().unwrap();
+        Arc::make_mut(&mut doc.wb).region = gridcraft_engine::core::region::lookup("de-DE");
+        app.run("home.numberFormat", json!({"range":"A1", "code": r#"0","#})).unwrap();
+        app.run("selection.set", json!({"range":"A1:A2"})).unwrap();
+        app.run("view.statusBar", json!({"average":false, "count":false, "sum":true})).unwrap();
+        assert_eq!(super::selection_statistics(&app), ["Sum: 3,"]);
     }
 
     #[test]
