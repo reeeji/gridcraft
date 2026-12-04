@@ -378,6 +378,11 @@ impl EditState {
         }
     }
 
+    fn function_word_char(&self, c: char) -> bool {
+        let letter = if self.locale == gridcraft_engine::formula::FormulaLocale::Pl { c.is_alphanumeric() } else { c.is_ascii_alphanumeric() };
+        letter || matches!(c, '.' | '_')
+    }
+
     /// Updates function autocomplete for the word before the caret.
     pub fn update_autocomplete(&mut self, names: &[String]) {
         self.autocomplete.clear();
@@ -385,12 +390,11 @@ impl EditState {
             return;
         }
         let before = self.text.get(..self.byte_caret()).unwrap_or("");
-        let word: String =
-            before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
+        let word: String = before.chars().rev().take_while(|c| self.function_word_char(*c)).collect::<String>().chars().rev().collect();
         if word.is_empty() || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return;
         }
-        let u = word.to_ascii_uppercase();
+        let u = if self.locale == gridcraft_engine::formula::FormulaLocale::Pl { word.to_uppercase() } else { word.to_ascii_uppercase() };
         // Not after a column letter of a reference like A1 (digits follow) – fine either way.
         self.autocomplete = names.iter().filter(|n| n.starts_with(&u)).take(12).cloned().collect();
         if self.autocomplete.len() == 1 && self.autocomplete[0] == u {
@@ -404,7 +408,7 @@ impl EditState {
         let Some(name) = self.autocomplete.get(self.ac_index).cloned() else { return false };
         let caret_b = self.byte_caret();
         let before = self.text.get(..caret_b).unwrap_or("");
-        let wlen: usize = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').map(char::len_utf8).sum();
+        let wlen: usize = before.chars().rev().take_while(|c| self.function_word_char(*c)).map(char::len_utf8).sum();
         let start = caret_b - wlen;
         let (Some(a), Some(b)) = (self.text.get(..start), self.text.get(caret_b..)) else { return false };
         self.text = format!("{a}{name}({b}");
@@ -433,8 +437,7 @@ impl EditState {
             return false;
         }
         let head = before.strip_suffix('(').unwrap_or(before);
-        let name: String =
-            head.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
+        let name: String = head.chars().rev().take_while(|c| self.function_word_char(*c)).collect::<String>().chars().rev().collect();
         if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
             return false;
         }
@@ -479,18 +482,15 @@ impl EditState {
                 '{' | '[' => depth -= 1,
                 '(' => {
                     if depth == 0 {
-                        let name: String = chars[..i]
-                            .iter()
-                            .rev()
-                            .take_while(|c| c.is_ascii_alphanumeric() || **c == '.' || **c == '_')
-                            .collect::<String>()
-                            .chars()
-                            .rev()
-                            .collect();
+                        let name: String =
+                            chars[..i].iter().rev().take_while(|c| self.function_word_char(**c)).collect::<String>().chars().rev().collect();
                         if name.is_empty() {
                             return None;
                         }
-                        return Some((name.to_ascii_uppercase(), arg));
+                        return Some((
+                            if self.locale == gridcraft_engine::formula::FormulaLocale::Pl { name.to_uppercase() } else { name.to_ascii_uppercase() },
+                            arg,
+                        ));
                     }
                     depth -= 1;
                 }
@@ -694,6 +694,32 @@ mod tests {
         assert_eq!(e.text, "=SUM(");
         let e = EditState::new(1, 0, CellRef::new(0, 0), "=IF(A1>0,SUM(B1,".into(), true, false);
         assert_eq!(e.current_function(), Some(("SUM".into(), 1)));
+    }
+
+    #[test]
+    fn polish_unicode_function_names_work_in_editor_helpers() {
+        use crate::i18n::Language;
+        use gridcraft_engine::formula::FormulaLocale;
+
+        let mut edit = EditState::new(1, 0, CellRef::new(0, 0), "=śr".into(), true, false);
+        edit.locale = FormulaLocale::Pl;
+        edit.update_autocomplete(&["ŚREDNIA".into()]);
+        assert_eq!(edit.autocomplete, ["ŚREDNIA"]);
+        assert!(edit.accept_autocomplete());
+        assert_eq!(edit.text, "=ŚREDNIA(");
+
+        let mut edit = EditState::new(1, 0, CellRef::new(0, 0), "=jeżeli(1,5;SUMA({1\\2;3\\4});".into(), true, false);
+        edit.locale = FormulaLocale::Pl;
+        assert_eq!(edit.current_function(), Some(("JEŻELI".into(), 2)));
+
+        let mut edit = EditState::new(1, 0, CellRef::new(0, 0), "=jeżeli.błąd".into(), true, false);
+        edit.locale = FormulaLocale::Pl;
+        assert!(edit.insert_argument_names(Language::Pl));
+        assert!(edit.text.starts_with("=jeżeli.błąd("));
+
+        let mut edit = EditState::new(1, 0, CellRef::new(0, 0), "=si(1;sum(".into(), true, false);
+        edit.locale = FormulaLocale::Es;
+        assert_eq!(edit.current_function(), Some(("SUM".into(), 0)));
     }
 
     #[test]
