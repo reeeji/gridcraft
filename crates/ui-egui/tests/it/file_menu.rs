@@ -1450,3 +1450,26 @@ fn get_data_keeps_the_import_options_when_the_picker_supplies_the_file() {
     assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(36.0), "the delimiter option survives the picker");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The notice is rendered after a genuine command, rather than translating a detached helper.
+#[test]
+fn an_open_import_notice_relocalizes_in_the_rendered_interface() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("app.language.set", serde_json::json!({"language":"fr"})).unwrap();
+    h.state_mut().show_open_warnings(&serde_json::json!({"warnings":["Double superscript"]}));
+    h.run_steps(3);
+    let french = h.state().notice.as_ref().unwrap().text.clone();
+    assert_ne!(french, "Double superscript", "the fixture must expose a visible language change");
+    h.get_by_label(french.as_str());
+    h.state_mut().run("app.language.set", serde_json::json!({"language":"en"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().notice.as_ref().unwrap().text, "Double superscript");
+    h.get_by_label("Double superscript");
+    h.state_mut().run("app.language.set", serde_json::json!({"language":"fr"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().notice.as_ref().unwrap().text, french);
+    h.get_by_label(french.as_str());
+    h.state_mut().notice = None;
+    h.run_steps(3);
+    assert!(h.state().notice.is_none());
+}
